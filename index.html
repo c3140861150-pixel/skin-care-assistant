@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SkinCare Pal — 智能护肤助手</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="chat-header">
+      <div class="assistant-identity">
+        <div class="avatar" aria-hidden="true">
+          <span class="avatar-icon">🌿</span>
+        </div>
+        <div class="assistant-meta">
+          <h1 class="assistant-name">SkinCare Pal</h1>
+          <p class="assistant-tagline">您的温和护肤顾问</p>
+        </div>
+      </div>
+      <span class="status-badge" title="模拟模式">在线</span>
+    </header>
+
+    <main class="chat-main" aria-label="对话区域">
+      <div class="messages" id="messages" role="log" aria-live="polite" aria-relevant="additions">
+        <div class="message message--bot welcome-block">
+          <div class="message-avatar" aria-hidden="true">🌿</div>
+          <div class="message-content">
+            <p>您好，我是 <strong>SkinCare Pal</strong>。您可以向我描述肌肤状态或护肤疑问，我会尽力为您解答。</p>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer class="chat-footer">
+      <form class="composer" id="composer" autocomplete="off">
+        <label class="sr-only" for="user-input">输入消息</label>
+        <textarea
+          id="user-input"
+          class="composer-input"
+          rows="1"
+          placeholder="描述您的护肤问题或肌肤状况..."
+          maxlength="2000"
+        ></textarea>
+        <button type="submit" class="composer-send" aria-label="发送消息">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <path d="M22 2L11 13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M22 2L15 22L11 13L2 9L22 2Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+      </form>
+    </footer>
+  </div>
+  <script src="script.js"></script>
+</body>
+</html>
