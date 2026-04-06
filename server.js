@@ -5,6 +5,7 @@ const express = require("express");
 const cors = require("cors");
 const fs = require("fs");
 const path = require("path");
+const { loadAllChunks, retrieve, formatContext } = require("./knowledgeRetriever");
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -66,10 +67,17 @@ async function deepseekChat(systemPrompt, userMessage) {
 }
 
 app.get("/api/health", (req, res) => {
+  let ragChunkCount = 0;
+  try {
+    ragChunkCount = loadAllChunks().length;
+  } catch {
+    ragChunkCount = -1;
+  }
   res.json({
     ok: true,
     deepseekConfigured: Boolean(DEEPSEEK_API_KEY),
     port: Number(port),
+    ragChunkCount,
   });
 });
 
@@ -112,8 +120,19 @@ app.post("/api/chat", async (req, res) => {
   try {
     const noRepeatWelcome =
       "\n\n【输出硬性要求】页面顶部已有欢迎语；回复中不得出现自我介绍或「你好呀、嗨、我是芙芙、护肤小助手」等开场寒暄。首句必须直接针对用户当前问题（可用「了解～」等极短承接后立即进入正文）。";
-    const fullSystem = ((systemPrompt || "").trim() + noRepeatWelcome).trim();
-    const reply = await deepseekChat(fullSystem, message.trim());
+    const ragHint =
+      "\n\n【知识库】下方用户消息中可能包含「知识库检索摘录」。请优先依据摘录回答；摘录未提及的内容不要编造，可结合常识说明不确定性。";
+    const fullSystem = ((systemPrompt || "").trim() + noRepeatWelcome + ragHint).trim();
+
+    const trimmedMsg = message.trim();
+    const { chunks } = retrieve(trimmedMsg);
+    const kb = formatContext(chunks);
+    const ragPrefix = kb.length
+      ? `以下为知识库检索摘录（按问题相关性选出）。\n\n${kb}\n\n---\n\n`
+      : "";
+    const userPayload = `${ragPrefix}用户问题：\n${trimmedMsg}`;
+
+    const reply = await deepseekChat(fullSystem, userPayload);
     res.json({ reply });
   } catch (err) {
     console.error("DeepSeek 请求失败:", err.message || err);
@@ -159,4 +178,10 @@ app.listen(port, "0.0.0.0", () => {
   console.log(
     `自检: 打开 http://127.0.0.1:${port}/api/health 应看到 {"ok":true,...}`
   );
+  try {
+    const n = loadAllChunks().length;
+    console.log(`知识库: ${n} 条文本块（knowledge/*.txt，轻量 RAG）`);
+  } catch (e) {
+    console.warn("知识库加载失败:", e.message);
+  }
 });
