@@ -4,10 +4,70 @@
 const fs = require("fs");
 const path = require("path");
 
+let SYNONYM_GROUPS = [];
+try {
+  SYNONYM_GROUPS = require(path.join(__dirname, "knowledge", "rag_synonyms"))
+    .SYNONYM_GROUPS;
+} catch {
+  /* 缺省文件时跳过同义扩展 */
+}
+
 const MAX_CHUNK_CHARS = Number(process.env.RAG_CHUNK_CHARS) || 1600;
 const TOP_K = Number(process.env.RAG_TOP_K) || 4;
 const MAX_TERMS = 80;
 
+/** 标题命中乘数（相对正文） */
+const HEADING_HIT_MULT = Number(process.env.RAG_HEADING_MULT) || 2.8;
+/** 正文命中乘数 */
+const BODY_HIT_MULT = Number(process.env.RAG_BODY_MULT) || 1;
+
+/**
+ * 用户问题中更像「名词/实体」的中文词：纯汉字且长度≥3（如「水杨酸」「神经酰胺」）在命中时额外加权。
+ */
+function nounEntityBoost(t) {
+  if (!t || t.length < 3) return 1;
+  if (!/^[\u4e00-\u9fff]+$/.test(t)) return 1;
+  if (t.length >= 5) return 2.2;
+  if (t.length >= 4) return 2.0;
+  return 1.65;
+}
+
+/** 原逻辑：中文检索词≥3字的基础档更高 */
+function zhCharTier(t) {
+  return /[\u4e00-\u9fff]/.test(t) && t.length >= 3 ? 2 : 1;
+}
+
+/**
+ * 若 query 中某词与同组任一词匹配（相等或相互包含，词长≥2），将该组全部词加入检索。
+ */
+function expandWithSynonyms(terms) {
+  if (!SYNONYM_GROUPS.length || !terms.length) return terms;
+
+  function termMatchesGroupMember(t, w) {
+    if (!t || !w) return false;
+    if (t === w) return true;
+    if (t.length >= 2 && w.length >= 2) {
+      if (t.includes(w) || w.includes(t)) return true;
+    }
+    return false;
+  }
+
+  const base = new Set(terms);
+  const extra = new Set();
+  for (const t of terms) {
+    for (const group of SYNONYM_GROUPS) {
+      const hit = group.some((w) => termMatchesGroupMember(t, w));
+      if (hit) group.forEach((w) => w && extra.add(w));
+    }
+  }
+
+  const out = [...terms];
+  for (const x of extra) {
+    if (out.length >= MAX_TERMS) break;
+    if (!base.has(x)) out.push(x);
+  }
+  return out;
+}
 function tokenizeQuery(q) {
   const s = (q || "").trim();
   const terms = new Set();
@@ -49,19 +109,25 @@ function countOccurrences(haystack, needle) {
 function scoreChunk(chunk, terms) {
   const heading = chunk.heading || "";
   const text = chunk.text || "";
-  const hayZh = text + "\n" + heading;
-  const hayEn = hayZh.toLowerCase();
   let score = 0;
   for (const t of terms) {
     if (!t) continue;
     if (/[\u4e00-\u9fff]/.test(t)) {
-      score += countOccurrences(hayZh, t) * (t.length >= 3 ? 2 : 1);
+      const tier = zhCharTier(t);
+      const noun = nounEntityBoost(t);
+      const h = countOccurrences(heading, t);
+      const b = countOccurrences(text, t);
+      score += h * tier * HEADING_HIT_MULT * noun;
+      score += b * tier * BODY_HIT_MULT * noun;
     } else {
-      score += countOccurrences(hayEn, t.toLowerCase()) * 2;
+      const low = t.toLowerCase();
+      const hayH = heading.toLowerCase();
+      const hayB = text.toLowerCase();
+      const enBoost = low.length >= 6 ? 1.35 : 1;
+      score +=
+        countOccurrences(hayH, low) * 2 * HEADING_HIT_MULT * enBoost;
+      score += countOccurrences(hayB, low) * 2 * BODY_HIT_MULT * enBoost;
     }
-  }
-  if (heading && terms.some((t) => t.length >= 2 && heading.includes(t))) {
-    score += 4;
   }
   return score;
 }
@@ -157,10 +223,17 @@ function invalidateCache() {
   cache = null;
 }
 
+/**
+ * @returns {{ chunks: Array, knowledgeHit: boolean }}
+ * knowledgeHit 为 true 表示至少有一条 score>0 的摘录；否则不调知识库上下文，由模型通用回答。
+ */
 function retrieve(query, k = TOP_K) {
   const all = loadAllChunks();
-  const terms = tokenizeQuery(query);
-  if (all.length === 0) return { chunks: [] };
+  const rawTerms = tokenizeQuery(query);
+  const terms = expandWithSynonyms(rawTerms);
+  if (all.length === 0) {
+    return { chunks: [], knowledgeHit: false };
+  }
 
   const scored = all.map((c) => ({
     ...c,
@@ -169,9 +242,11 @@ function retrieve(query, k = TOP_K) {
   scored.sort((a, b) => b.score - a.score);
 
   const positive = scored.filter((x) => x.score > 0).slice(0, k);
-  if (positive.length > 0) return { chunks: positive };
+  if (positive.length > 0) {
+    return { chunks: positive, knowledgeHit: true };
+  }
 
-  return { chunks: scored.slice(0, Math.min(1, scored.length)) };
+  return { chunks: [], knowledgeHit: false };
 }
 
 function formatContext(chunks) {

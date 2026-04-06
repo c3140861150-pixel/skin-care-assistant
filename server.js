@@ -121,16 +121,23 @@ app.post("/api/chat", async (req, res) => {
     const noRepeatWelcome =
       "\n\n【输出硬性要求】页面顶部已有欢迎语；回复中不得出现自我介绍或「你好呀、嗨、我是芙芙、护肤小助手」等开场寒暄。首句必须直接针对用户当前问题（可用「了解～」等极短承接后立即进入正文）。";
     const ragHint =
-      "\n\n【知识库】下方用户消息中可能包含「知识库检索摘录」。请优先依据摘录回答；摘录未提及的内容不要编造，可结合常识说明不确定性。";
+      "\n\n【知识库】若用户消息中含「知识库检索摘录」，请优先依据摘录回答；摘录未提及的内容不要编造，可结合常识说明不确定性。";
     const fullSystem = ((systemPrompt || "").trim() + noRepeatWelcome + ragHint).trim();
 
     const trimmedMsg = message.trim();
-    const { chunks } = retrieve(trimmedMsg);
+    const { chunks, knowledgeHit } = retrieve(trimmedMsg);
     const kb = formatContext(chunks);
-    const ragPrefix = kb.length
-      ? `以下为知识库检索摘录（按问题相关性选出）。\n\n${kb}\n\n---\n\n`
-      : "";
-    const userPayload = `${ragPrefix}用户问题：\n${trimmedMsg}`;
+
+    let userPayload;
+    if (knowledgeHit && kb.length > 0) {
+      userPayload =
+        `以下为知识库检索摘录（按问题相关性选出）。\n\n${kb}\n\n---\n\n用户问题：\n${trimmedMsg}`;
+    } else {
+      const noKbInstruction =
+        "【知识库状态】未检索到相关知识库条目（无匹配摘录）。请直接基于通用护肤常识回答，不要引用虚构的文档。\n" +
+        "要求：在回复**最开头**单独一行写：「未找到相关知识，以下为通用建议：」；换行后再写实质内容。\n\n";
+      userPayload = `${noKbInstruction}用户问题：\n${trimmedMsg}`;
+    }
 
     const reply = await deepseekChat(fullSystem, userPayload);
     res.json({ reply });
