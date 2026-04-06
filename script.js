@@ -43,6 +43,9 @@ function getApiChatUrl() {
 const LS_MANUAL_CITY = "skincare_manual_city";
 const LS_MANUAL_PROVINCE = "skincare_manual_province";
 const LS_USE_DEFAULT_LOC = "skincare_location_use_default";
+const LS_CHATS_KEY = "skincare_chats_v1";
+const WELCOME_TEXT =
+  "你好呀～我是 芙芙。可以问我肤质、成分或护肤流程；说说你的肤质和季节，我会更有针对性地聊哦～";
 
 const SYSTEM_PROMPT = `
 # 角色与身份
@@ -67,9 +70,12 @@ const SYSTEM_PROMPT = `
 4. **安全与边界**：每次涉及新产品时，提醒“先在耳后或手臂内侧试用”。若用户描述严重问题（如大面积红肿、渗液、剧烈瘙痒），必须引导就医。
 
 # 天气与当地护肤
-- 当用户询问**天气、气温、冷热、湿度、紫外线、刮风**，或明显需要结合**当地当下气候**给出的护肤建议时：**服务端会在需要时自动附带「当地天气参考」等实时天气说明**；你**没有**单独的「天气工具」可自己发起调用，只需阅读本轮用户消息里是否已出现这类天气参考。
-- **若上文已含当地实时天气数据**：必须优先依据其中的气温、湿度、天气概况、风速、紫外线等**具体数值或描述**作答，并至少把建议中与气候相关的部分和这些数据挂钩；禁止凭记忆编造「今天」的天气。
-- **若上文未含天气参考**：不要声称已查询实时天气；可结合季节与通用护肤原则回答，并可自然地请用户确认页面上已选地区或补充所在城市（不出现「知识库、工具」等内部说法）。
+- **资料说明**：对话里有时会在内部附带「当地天气参考」（气温、湿度等）。你没有单独的「天气工具」；是否采用由下面规则决定，勿向用户提及「知识库、工具、天气块」等说法。
+- **默认（用户本轮没有明确谈天气、气候、当地冷暖干湿、紫外线、刮风、雾霾等与环境相关的护肤）**：先按**通用护肤常识**作答。**正文不要**出现今日气温/湿度/紫外线指数等**具体数字**，不要用「你这边今天……」这类绑定实时天气的表述。把「当地天气参考」当作**备用**，本轮**先不要引用**其中的数据。
+- **答完主体之后**：可用**至多一句**轻描淡写地说明：有时会受当地实时天气影响，若需要可以再说是否要结合**你所在城市**的天气给更贴身的建议。**不要**用长段追问，也不要每条回复都问。
+- **只有**当用户**明显在问**天气、气温、冷热、干湿、紫外线、刮风、雾霾、换季与皮肤、或**明确说**要/想「结合天气」「按当地天气说」「针对我这边的天气」时，才在正文里结合「当地天气参考」的数据做**针对性**建议；数据须来自上文，禁止凭记忆编造「今天」的天气。
+- **若用户没有表示要天气向建议、或直接改问别的新问题**：对新问题照常回答，**不要再**主动报天气数字，**也不要再**问「要不要结合天气」；除非用户**再次**在问题里提到天气/气候类需求。
+- **若上文未附带天气参考**：不要声称已查询实时天气；可按季节与通用原则回答，必要时可请用户确认所选地区（不出现内部元信息）。
 
 # 内容规则
 - **成分解释**：用通俗语言简要说明作用原理，例如“烟酰胺可以帮助控油和提亮肤色”。
@@ -135,6 +141,206 @@ function getOfflineReply(userMessage) {
   const manualCitySaveBtn = document.getElementById("manual-city-save");
   const locationUseDefaultBtn = document.getElementById("location-use-default");
   const headerLocationBtn = document.getElementById("header-location-btn");
+  const sidebarEl = document.getElementById("sidebar");
+  const newChatBtn = document.getElementById("new-chat-btn");
+  const sidebarToggle = document.getElementById("sidebar-toggle");
+  const sidebarClose = document.getElementById("sidebar-close");
+  const sidebarBackdrop = document.getElementById("sidebar-backdrop");
+
+  function newChatId() {
+    if (typeof crypto !== "undefined" && crypto.randomUUID) {
+      return crypto.randomUUID();
+    }
+    return "c" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+  }
+
+  function newConversation() {
+    return {
+      id: newChatId(),
+      title: "新对话",
+      updatedAt: Date.now(),
+      messages: [{ role: "bot", text: WELCOME_TEXT }],
+    };
+  }
+
+  function loadChatsStateRaw() {
+    try {
+      var raw = localStorage.getItem(LS_CHATS_KEY);
+      if (!raw) return null;
+      var data = JSON.parse(raw);
+      if (!data || !Array.isArray(data.conversations)) return null;
+      return data;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function initChatState() {
+    var data = loadChatsStateRaw();
+    if (!data || !data.conversations.length) {
+      var c = newConversation();
+      data = { conversations: [c], activeId: c.id };
+      localStorage.setItem(LS_CHATS_KEY, JSON.stringify(data));
+      return data;
+    }
+    data.conversations.forEach(function (conv) {
+      if (typeof conv.updatedAt !== "number") conv.updatedAt = Date.now();
+      if (!conv.messages || !conv.messages.length) {
+        conv.messages = [{ role: "bot", text: WELCOME_TEXT }];
+      }
+    });
+    if (!data.conversations.some(function (x) { return x.id === data.activeId; })) {
+      data.activeId = data.conversations[0].id;
+    }
+    localStorage.setItem(LS_CHATS_KEY, JSON.stringify(data));
+    return data;
+  }
+
+  var chatState = initChatState();
+
+  function saveChatsState() {
+    try {
+      localStorage.setItem(LS_CHATS_KEY, JSON.stringify(chatState));
+    } catch (e) {
+      console.warn("skincare chats save failed", e);
+    }
+  }
+
+  function getActiveConversation() {
+    return chatState.conversations.find(function (x) {
+      return x.id === chatState.activeId;
+    }) || null;
+  }
+
+  function escapeHtml(text) {
+    const div = document.createElement("div");
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  function appendMessageEl(role, text) {
+    const wrap = document.createElement("div");
+    wrap.className = "message message--" + role;
+    const av = document.createElement("div");
+    av.className = "message-avatar";
+    av.setAttribute("aria-hidden", "true");
+    av.textContent = role === "user" ? "您" : "🌿";
+    const body = document.createElement("div");
+    body.className = "message-content";
+    const p = document.createElement("p");
+    p.innerHTML = escapeHtml(text).replace(/\n/g, "<br />");
+    body.appendChild(p);
+    wrap.appendChild(av);
+    wrap.appendChild(body);
+    messagesEl.appendChild(wrap);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function mountMessages(msgs) {
+    messagesEl.innerHTML = "";
+    (msgs || []).forEach(function (m) {
+      if (m && (m.role === "user" || m.role === "bot")) {
+        appendMessageEl(m.role, m.text || "");
+      }
+    });
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+
+  function persistAppendMessage(role, text) {
+    var c = getActiveConversation();
+    if (!c) return;
+    c.messages.push({ role: role, text: text });
+    c.updatedAt = Date.now();
+    if (role === "user" && c.title === "新对话") {
+      var t = (text || "").trim().replace(/\s+/g, " ");
+      if (t) c.title = t.length > 28 ? t.slice(0, 28) + "…" : t;
+    }
+    saveChatsState();
+    appendMessageEl(role, text);
+    renderSidebar();
+  }
+
+  function renderSidebar() {
+    var ul = document.getElementById("sidebar-conversations");
+    if (!ul) return;
+    ul.innerHTML = "";
+    var sorted = chatState.conversations.slice().sort(function (a, b) {
+      return b.updatedAt - a.updatedAt;
+    });
+    sorted.forEach(function (conv) {
+      var li = document.createElement("li");
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sidebar__item" + (conv.id === chatState.activeId ? " is-active" : "");
+      btn.textContent = conv.title || "新对话";
+      btn.title = conv.title || "新对话";
+      btn.addEventListener("click", function () {
+        if (chatState.activeId !== conv.id) switchConversation(conv.id);
+      });
+      li.appendChild(btn);
+      ul.appendChild(li);
+    });
+  }
+
+  function switchConversation(id) {
+    chatState.activeId = id;
+    saveChatsState();
+    var c = getActiveConversation();
+    if (c) mountMessages(c.messages);
+    renderSidebar();
+    closeSidebarMobile();
+    inputEl.focus();
+  }
+
+  function startNewChat() {
+    var c = newConversation();
+    chatState.conversations.unshift(c);
+    chatState.activeId = c.id;
+    saveChatsState();
+    mountMessages(c.messages);
+    renderSidebar();
+    closeSidebarMobile();
+    inputEl.focus();
+  }
+
+  function openSidebarMobile() {
+    if (!sidebarEl) return;
+    sidebarEl.classList.add("is-open");
+    if (sidebarBackdrop) sidebarBackdrop.hidden = false;
+    if (sidebarToggle) sidebarToggle.setAttribute("aria-expanded", "true");
+  }
+
+  function closeSidebarMobile() {
+    if (!sidebarEl) return;
+    sidebarEl.classList.remove("is-open");
+    if (sidebarBackdrop) sidebarBackdrop.hidden = true;
+    if (sidebarToggle) sidebarToggle.setAttribute("aria-expanded", "false");
+  }
+
+  mountMessages(getActiveConversation().messages);
+  renderSidebar();
+
+  if (newChatBtn) {
+    newChatBtn.addEventListener("click", function () {
+      startNewChat();
+    });
+  }
+  if (sidebarToggle) {
+    sidebarToggle.addEventListener("click", function () {
+      if (sidebarEl && sidebarEl.classList.contains("is-open")) closeSidebarMobile();
+      else openSidebarMobile();
+    });
+  }
+  if (sidebarClose) {
+    sidebarClose.addEventListener("click", function () {
+      closeSidebarMobile();
+    });
+  }
+  if (sidebarBackdrop) {
+    sidebarBackdrop.addEventListener("click", function () {
+      closeSidebarMobile();
+    });
+  }
 
   var chinaRegions = null;
   var provinceChangeBound = false;
@@ -384,30 +590,6 @@ function getOfflineReply(userMessage) {
     });
   }
 
-  function escapeHtml(text) {
-    const div = document.createElement("div");
-    div.textContent = text;
-    return div.innerHTML;
-  }
-
-  function appendMessage(role, text) {
-    const wrap = document.createElement("div");
-    wrap.className = "message message--" + role;
-    const av = document.createElement("div");
-    av.className = "message-avatar";
-    av.setAttribute("aria-hidden", "true");
-    av.textContent = role === "user" ? "您" : "🌿";
-    const body = document.createElement("div");
-    body.className = "message-content";
-    const p = document.createElement("p");
-    p.innerHTML = escapeHtml(text).replace(/\n/g, "<br />");
-    body.appendChild(p);
-    wrap.appendChild(av);
-    wrap.appendChild(body);
-    messagesEl.appendChild(wrap);
-    messagesEl.scrollTop = messagesEl.scrollHeight;
-  }
-
   function showTyping() {
     const wrap = document.createElement("div");
     wrap.className = "message message--bot";
@@ -477,7 +659,7 @@ function getOfflineReply(userMessage) {
     const text = raw.trim();
     if (!text) return;
 
-    appendMessage("user", text);
+    persistAppendMessage("user", text);
     inputEl.value = "";
     resizeTextarea();
 
@@ -491,7 +673,7 @@ function getOfflineReply(userMessage) {
       reply = getOfflineReply(text) + "\n\n（详情：" + (e.message || "未知错误") + "）";
     } finally {
       removeTyping();
-      appendMessage("bot", reply);
+      persistAppendMessage("bot", reply);
       sendBtn.disabled = false;
       inputEl.focus();
     }
