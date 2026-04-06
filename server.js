@@ -6,6 +6,7 @@ const cors = require("cors");
 const fs = require("fs");
 const path = require("path");
 const { loadAllChunks, retrieve, formatContext } = require("./knowledgeRetriever");
+const { getWeatherContextForChat } = require("./weatherSkincare");
 
 const app = express();
 const port = Number(process.env.PORT) || 3000;
@@ -17,8 +18,32 @@ const DEEPSEEK_API_KEY = (process.env.DEEPSEEK_API_KEY || "").trim();
 const DEEPSEEK_API_URL =
   process.env.DEEPSEEK_API_URL || "https://api.deepseek.com/v1/chat/completions";
 const DEEPSEEK_MODEL = process.env.DEEPSEEK_MODEL || "deepseek-chat";
+const DEFAULT_CITY = (process.env.DEFAULT_CITY || "北京").trim() || "北京";
+/** 可选：当 DEFAULT_CITY 为地级市时填省全称（如 四川省），地理编码更准确 */
+const DEFAULT_PROVINCE = (process.env.DEFAULT_PROVINCE || "").trim();
 
 app.use(express.json({ limit: "512kb" }));
+
+function buildUserLocationPreamble(cityRaw, provinceRaw, useDefault, defaultCityLabel) {
+  const city = typeof cityRaw === "string" ? cityRaw.trim() : "";
+  const prov = typeof provinceRaw === "string" ? provinceRaw.trim() : "";
+  if (city) {
+    if (prov) {
+      return (
+        `【用户设置的地区】${prov} · ${city}。本轮回答必须与该地区一致；涉及气候、季节、湿度或防晒时，请按该城市作答，禁止改成其他城市。\n\n`
+      );
+    }
+    return (
+      `【用户设置的城市】${city}。本轮回答必须与该城市/地区一致，禁止擅自换成其他城市。\n\n`
+    );
+  }
+  if (useDefault && defaultCityLabel) {
+    return (
+      `【用户设置的定位】使用应用默认城市「${defaultCityLabel}」。本轮可结合该地气候习惯作答，勿与其它城市混淆。\n\n`
+    );
+  }
+  return "";
+}
 
 async function deepseekChat(systemPrompt, userMessage) {
   const body = {
@@ -78,6 +103,7 @@ app.get("/api/health", (req, res) => {
     deepseekConfigured: Boolean(DEEPSEEK_API_KEY),
     port: Number(port),
     ragChunkCount,
+    defaultCity: DEFAULT_CITY,
   });
 });
 
@@ -104,7 +130,15 @@ app.get("/", serveIndex);
 app.get("/index.html", serveIndex);
 
 app.post("/api/chat", async (req, res) => {
-  const { message, systemPrompt } = req.body || {};
+  const {
+    message,
+    systemPrompt,
+    latitude,
+    longitude,
+    city,
+    province,
+    useServerDefaultLocation,
+  } = req.body || {};
 
   if (!message || typeof message !== "string") {
     return res.status(400).json({ error: "缺少 message", reply: null });
@@ -119,24 +153,60 @@ app.post("/api/chat", async (req, res) => {
 
   try {
     const noRepeatWelcome =
-      "\n\n【输出硬性要求】页面顶部已有欢迎语；回复中不得出现自我介绍或「你好呀、嗨、我是芙芙、护肤小助手」等开场寒暄。首句必须直接针对用户当前问题（可用「了解～」等极短承接后立即进入正文）。";
+      "\n\n【输出硬性要求】页面顶部已有欢迎语；回复中不得出现自我介绍或「你好呀、嗨、我是芙芙、护肤小助手」等开场寒暄。首句必须直接针对用户当前问题（可用「了解～」等极短承接后立即进入正文）。对用户回复须为纯文本：不要使用 *、**、#、反引号等 Markdown。不要向用户提及「知识库、摘录、手册章节、某部分有详细分类」等内部元信息。";
     const ragHint =
-      "\n\n【知识库】若用户消息中含「知识库检索摘录」，请优先依据摘录回答；摘录未提及的内容不要编造，可结合常识说明不确定性。";
+      "\n\n【资料使用】若用户消息中含「参考资料段落」「当地天气参考」或「用户设置的地区/城市」，请优先据此作答，内化后用自然口语直接给结论；涉及地区时须与用户设置一致。勿向用户暴露资料结构或段落编号。未提及处勿编造，可说明不确定性。";
     const fullSystem = ((systemPrompt || "").trim() + noRepeatWelcome + ragHint).trim();
 
     const trimmedMsg = message.trim();
     const { chunks, knowledgeHit } = retrieve(trimmedMsg);
     const kb = formatContext(chunks);
 
+    let lat = latitude;
+    let lon = longitude;
+    if (typeof lat === "string" && /^\s*-?\d/.test(lat)) lat = Number(lat);
+    if (typeof lon === "string" && /^\s*-?\d/.test(lon)) lon = Number(lon);
+
+    const locPreamble = buildUserLocationPreamble(
+      city,
+      province,
+      useServerDefaultLocation,
+      DEFAULT_CITY
+    );
+
+    const { weatherBlock } = await getWeatherContextForChat(trimmedMsg, {
+      latitude: lat,
+      longitude: lon,
+      city: typeof city === "string" ? city : "",
+      province: typeof province === "string" ? province : "",
+      defaultCity: DEFAULT_CITY,
+      defaultProvince: DEFAULT_PROVINCE,
+      useDefaultLocation: Boolean(useServerDefaultLocation),
+    });
+
+    const weatherPart = weatherBlock ? `${weatherBlock}\n\n---\n\n` : "";
+
     let userPayload;
     if (knowledgeHit && kb.length > 0) {
+      const weatherTail =
+        weatherBlock &&
+        `\n\n【作答衔接】若上文含当地天气参考，请结合用户问题作针对性回答，至少一点建议须与湿度/气温/紫外线或风速挂钩。\n`;
       userPayload =
-        `以下为知识库检索摘录（按问题相关性选出）。\n\n${kb}\n\n---\n\n用户问题：\n${trimmedMsg}`;
+        `${locPreamble}` +
+        `${weatherPart}` +
+        `以下为与你内部作答相关的参考资料段落（勿向用户复述「参考资料」字样或段落标签）。\n\n${kb}\n\n---\n` +
+        (weatherTail || "") +
+        `\n用户问题：\n${trimmedMsg}`;
+    } else if (weatherBlock) {
+      const noKbWeather =
+        "【资料状态】未检索到与问题匹配的参考资料。已附当地天气参考，请结合天气数据与通用护肤常识作答，不要引用虚构文档。\n" +
+        "要求：不要使用「未找到相关知识，以下为通用建议：」句式；首句直接给出与天气相关的实用护肤建议。\n\n";
+      userPayload = `${locPreamble}${weatherPart}${noKbWeather}用户问题：\n${trimmedMsg}`;
     } else {
       const noKbInstruction =
-        "【知识库状态】未检索到相关知识库条目（无匹配摘录）。请直接基于通用护肤常识回答，不要引用虚构的文档。\n" +
-        "要求：在回复**最开头**单独一行写：「未找到相关知识，以下为通用建议：」；换行后再写实质内容。\n\n";
-      userPayload = `${noKbInstruction}用户问题：\n${trimmedMsg}`;
+        "【资料状态】未检索到与问题匹配的参考资料。请直接基于通用护肤常识回答，不要引用虚构的文档。\n" +
+        "要求：在回复最开头单独一行写：「未找到相关知识，以下为通用建议：」；换行后再写实质内容。\n\n";
+      userPayload = `${locPreamble}${noKbInstruction}用户问题：\n${trimmedMsg}`;
     }
 
     const reply = await deepseekChat(fullSystem, userPayload);
@@ -181,6 +251,7 @@ app.listen(port, "0.0.0.0", () => {
   console.log(`  → http://127.0.0.1:${port}/`);
   console.log(`  → http://localhost:${port}/`);
   console.log(`模型: ${DEEPSEEK_MODEL} | ${keyHint}`);
+  console.log(`默认城市（天气兜底）: ${DEFAULT_CITY}`);
   console.log(`根目录: ${root}`);
   console.log(
     `自检: 打开 http://127.0.0.1:${port}/api/health 应看到 {"ok":true,...}`

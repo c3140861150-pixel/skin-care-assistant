@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "build:regions": "node scripts/build-china-regions.js"
   },
   "dependencies": {
     "cors": "^2.8.6",

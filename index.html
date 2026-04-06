@@ -21,7 +21,12 @@
           <p class="assistant-tagline">您的温和护肤顾问</p>
         </div>
       </div>
-      <span class="status-badge" title="模拟模式">在线</span>
+      <div class="chat-header-actions">
+        <button type="button" class="header-location-btn" id="header-location-btn" aria-label="重新选择位置与天气参考">
+          位置
+        </button>
+        <span class="status-badge" title="模拟模式">在线</span>
+      </div>
     </header>
 
     <main class="chat-main" aria-label="对话区域">
@@ -36,6 +41,21 @@
     </main>
 
     <footer class="chat-footer">
+      <div class="location-bar" id="location-bar" hidden>
+        <p class="location-bar__hint" id="location-bar-hint">
+          请先选择省份与城市，或使用服务器默认城市；用于聊「天气与护肤」时附上当地湿度与气温参考。后续可随时点页头「位置」修改。
+        </p>
+        <div class="location-bar__row location-bar__row--cols">
+          <label class="location-bar__label" for="manual-province-select">省份</label>
+          <select id="manual-province-select" class="location-bar__select location-bar__select--province" aria-label="选择省份"></select>
+          <label class="location-bar__label" for="manual-city-select">城市</label>
+          <select id="manual-city-select" class="location-bar__select location-bar__select--city" aria-label="选择城市"></select>
+        </div>
+        <div class="location-bar__row">
+          <button type="button" class="location-bar__btn" id="manual-city-save">使用所选城市</button>
+          <button type="button" class="location-bar__btn location-bar__btn--ghost" id="location-use-default">使用默认城市</button>
+        </div>
+      </div>
       <form class="composer" id="composer" autocomplete="off">
         <label class="sr-only" for="user-input">输入消息</label>
         <textarea

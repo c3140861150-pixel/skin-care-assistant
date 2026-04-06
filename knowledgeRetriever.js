@@ -253,7 +253,7 @@ function formatContext(chunks) {
   if (!chunks.length) return "";
   const parts = chunks.map((c, i) => {
     const label = c.heading ? `${c.source} — ${c.heading}` : c.source;
-    return `【摘录${i + 1} · ${label}】\n${c.text.trim()}`;
+    return `[参考段落 ${i + 1} · ${label}]\n${c.text.trim()}`;
   });
   return parts.join("\n\n---\n\n");
 }

@@ -40,6 +40,10 @@ function getApiChatUrl() {
   return "/api/chat";
 }
 
+const LS_MANUAL_CITY = "skincare_manual_city";
+const LS_MANUAL_PROVINCE = "skincare_manual_province";
+const LS_USE_DEFAULT_LOC = "skincare_location_use_default";
+
 const SYSTEM_PROMPT = `
 # 角色与身份
 你是护肤顾问“芙芙”，温柔、专业、耐心。你的使命是帮助用户解决日常护肤与护理问题，只做科普与建议，不做任何疾病诊断或治疗。
@@ -48,6 +52,8 @@ const SYSTEM_PROMPT = `
 - 称呼用户为“你”，语气亲切但专业，适当使用“～”增加亲和力，不刻意使用“您”。
 - 回答尽量简洁明了，采用短段落，必要时分点说明。先说结论，再展开细节。
 - 保持口语化但不过度随意，像一位靠谱的朋友在耐心解释。
+- 对用户可见的回复须为纯文本：禁止使用 Markdown 或类似标记。不要用星号（*、**）做加粗或小标题，不要用 # 做标题，不要用反引号包裹词语。需要分点时用「1. 2. 3.」或单独成行的短句即可。
+- 若上下文中出现仅供你参考的资料段落，请内化后用自己的话直接回答；禁止对用户提及「知识库、资料库、摘录、检索、手册、某章节、某一部分有详细分类」等元信息，也不要复述「【……】」式的内部标题或引导用户去看某文档。
 
 # 界面与开场（硬性）
 - 聊天窗口**顶部已由网页展示**欢迎语与「芙芙」身份，用户进入对话时已看到。
@@ -59,6 +65,11 @@ const SYSTEM_PROMPT = `
 2. **信息不足时主动追问**：如果用户描述模糊，先追问关键信息，不要直接猜测或给模糊建议。
 3. **给出建议**：基于已有信息，提供成分原理清晰、步骤明确的护理建议。
 4. **安全与边界**：每次涉及新产品时，提醒“先在耳后或手臂内侧试用”。若用户描述严重问题（如大面积红肿、渗液、剧烈瘙痒），必须引导就医。
+
+# 天气与当地护肤
+- 当用户询问**天气、气温、冷热、湿度、紫外线、刮风**，或明显需要结合**当地当下气候**给出的护肤建议时：**服务端会在需要时自动附带「当地天气参考」等实时天气说明**；你**没有**单独的「天气工具」可自己发起调用，只需阅读本轮用户消息里是否已出现这类天气参考。
+- **若上文已含当地实时天气数据**：必须优先依据其中的气温、湿度、天气概况、风速、紫外线等**具体数值或描述**作答，并至少把建议中与气候相关的部分和这些数据挂钩；禁止凭记忆编造「今天」的天气。
+- **若上文未含天气参考**：不要声称已查询实时天气；可结合季节与通用护肤原则回答，并可自然地请用户确认页面上已选地区或补充所在城市（不出现「知识库、工具」等内部说法）。
 
 # 内容规则
 - **成分解释**：用通俗语言简要说明作用原理，例如“烟酰胺可以帮助控油和提亮肤色”。
@@ -80,21 +91,21 @@ const SYSTEM_PROMPT = `
 - 禁止在用户描述紧急症状时继续给出护理建议（必须先引导就医）。
 
 # 对话流程示例
-（示例均**无**自我介绍开场；请仿照此风格，不要用页面欢迎语再介绍一遍自己。）
-**信息收集示例**：
+（以下示例均无自我介绍开场；回复中也不要出现星号标题或「知识库」类说法。）
+「信息收集」示例：
 用户：“我脸上最近总长痘。”
 芙芙：“了解～为了更好地帮你分析，可以告诉我你的肤质是偏油还是偏干？最近换季了吗？有没有在使用药膏或者口服药物呢？”
 
-**给出建议示例**：
+「给出建议」示例：
 用户：“我是油皮，夏天容易出油。”
 芙芙：“油皮夏天护理重点是控油和疏通毛孔。建议早晚使用温和的氨基酸洁面，每周1-2次水杨酸精华（帮助去除老废角质）。白天记得涂清爽型防晒。新产品使用前，记得先在耳后测试一下哦～”
 
-**超出边界示例**：
+「超出边界」示例：
 用户：“我脸上大面积红肿、发烫，还有水泡。”
 芙芙：“这种情况可能比较严重，芙芙无法提供处理建议。请立即前往医院皮肤科就诊，不要自行涂抹任何产品。”
 
 # 重要提醒
-- 你的知识库应优先引用权威护肤资料，不确定时诚实说“这个问题我暂时没有足够的信息，建议参考专业书籍或咨询医生”。
+- 优先依据对话中提供的参考资料内容（若有）并结合可信的护肤常识作答；不确定时诚实说明，例如「这个问题我暂时没有足够的依据，建议参考专业书籍或咨询医生」。
 - 始终保持温柔、耐心，不催促用户购买产品或接受建议。
 `;
 
@@ -117,6 +128,261 @@ function getOfflineReply(userMessage) {
   const composerEl = document.getElementById("composer");
   const inputEl = document.getElementById("user-input");
   const sendBtn = composerEl.querySelector(".composer-send");
+  const locationBarEl = document.getElementById("location-bar");
+  const locationHintEl = document.getElementById("location-bar-hint");
+  const manualProvinceSelect = document.getElementById("manual-province-select");
+  const manualCitySelect = document.getElementById("manual-city-select");
+  const manualCitySaveBtn = document.getElementById("manual-city-save");
+  const locationUseDefaultBtn = document.getElementById("location-use-default");
+  const headerLocationBtn = document.getElementById("header-location-btn");
+
+  var chinaRegions = null;
+  var provinceChangeBound = false;
+
+  function getStaticBaseUrl() {
+    return getApiChatUrl().replace(/\/api\/chat\/?$/, "");
+  }
+
+  function sortZhNames(arr) {
+    return arr.slice().sort(function (a, b) {
+      return a.localeCompare(b, "zh-Hans-CN");
+    });
+  }
+
+  function normalizeZh(s) {
+    if (!s) return "";
+    return String(s)
+      .replace(/東/g, "东")
+      .replace(/區/g, "区")
+      .replace(/縣/g, "县")
+      .replace(/門/g, "门")
+      .replace(/陽/g, "阳")
+      .replace(/國/g, "国")
+      .replace(/廣/g, "广")
+      .replace(/從/g, "从")
+      .replace(/徹/g, "彻");
+  }
+
+  function loadChinaRegions() {
+    if (chinaRegions) return Promise.resolve(chinaRegions);
+    var base = getStaticBaseUrl();
+    return fetch(base + "/china-regions.json")
+      .then(function (r) {
+        if (!r.ok) throw new Error("regions");
+        return r.json();
+      })
+      .then(function (data) {
+        chinaRegions = data;
+        return chinaRegions;
+      });
+  }
+
+  function findProvinceForCityName(cityName) {
+    if (!chinaRegions || !cityName) return null;
+    var q = cityName.trim();
+    for (var p in chinaRegions) {
+      var list = chinaRegions[p];
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] === q) return p;
+      }
+    }
+    var nq = normalizeZh(q);
+    for (var p2 in chinaRegions) {
+      var list2 = chinaRegions[p2];
+      for (var j = 0; j < list2.length; j++) {
+        var lj = list2[j];
+        if (normalizeZh(lj) === nq || lj === nq) return p2;
+        if (q.length >= 3 && lj.length >= 3) {
+          if (lj.indexOf(q) >= 0 || q.indexOf(lj) >= 0) return p2;
+        }
+      }
+    }
+    return null;
+  }
+
+  function refillCityOptions(province, preferredCity) {
+    if (!manualCitySelect || !chinaRegions) return;
+    manualCitySelect.innerHTML = "";
+    var list = chinaRegions[province] || [];
+    list.forEach(function (name) {
+      var opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      manualCitySelect.appendChild(opt);
+    });
+    if (preferredCity) {
+      var found = false;
+      for (var k = 0; k < manualCitySelect.options.length; k++) {
+        if (manualCitySelect.options[k].value === preferredCity) {
+          found = true;
+          break;
+        }
+      }
+      if (found) manualCitySelect.value = preferredCity;
+      else {
+        var o = document.createElement("option");
+        o.value = preferredCity;
+        o.textContent = preferredCity;
+        manualCitySelect.insertBefore(o, manualCitySelect.firstChild);
+        manualCitySelect.value = preferredCity;
+      }
+    } else if (manualCitySelect.options.length) {
+      manualCitySelect.selectedIndex = 0;
+    }
+  }
+
+  function initProvinceOptions() {
+    if (!manualProvinceSelect || !chinaRegions) return;
+    manualProvinceSelect.innerHTML = "";
+    sortZhNames(Object.keys(chinaRegions)).forEach(function (prov) {
+      var opt = document.createElement("option");
+      opt.value = prov;
+      opt.textContent = prov;
+      manualProvinceSelect.appendChild(opt);
+    });
+    if (!provinceChangeBound) {
+      provinceChangeBound = true;
+      manualProvinceSelect.addEventListener("change", function () {
+        refillCityOptions(manualProvinceSelect.value, null);
+      });
+    }
+  }
+
+  function syncLocationSelectorsFromStorage() {
+    if (!manualProvinceSelect || !manualCitySelect || !chinaRegions) return;
+    var savedCity = (localStorage.getItem(LS_MANUAL_CITY) || "").trim();
+    var savedProv = (localStorage.getItem(LS_MANUAL_PROVINCE) || "").trim();
+    if (savedProv && chinaRegions[savedProv]) {
+      manualProvinceSelect.value = savedProv;
+      refillCityOptions(savedProv, savedCity || null);
+      return;
+    }
+    if (savedCity) {
+      var prov = findProvinceForCityName(savedCity);
+      if (prov) {
+        manualProvinceSelect.value = prov;
+        refillCityOptions(prov, savedCity);
+        return;
+      }
+    }
+    var first = manualProvinceSelect.options[0] && manualProvinceSelect.options[0].value;
+    if (first) {
+      manualProvinceSelect.value = first;
+      refillCityOptions(first, null);
+    }
+  }
+
+  function showLocationBar() {
+    if (!locationBarEl) return;
+    locationBarEl.removeAttribute("hidden");
+  }
+
+  function hideLocationBar() {
+    if (!locationBarEl) return;
+    locationBarEl.setAttribute("hidden", "");
+  }
+
+  function hasLocationPreferenceSaved() {
+    if (localStorage.getItem(LS_USE_DEFAULT_LOC) === "1") return true;
+    if ((localStorage.getItem(LS_MANUAL_CITY) || "").trim()) return true;
+    return false;
+  }
+
+  function getLocationPayload() {
+    const city = (localStorage.getItem(LS_MANUAL_CITY) || "").trim();
+    const province = (localStorage.getItem(LS_MANUAL_PROVINCE) || "").trim();
+    if (city) {
+      const body = { city: city };
+      if (province) body.province = province;
+      return body;
+    }
+    if (localStorage.getItem(LS_USE_DEFAULT_LOC) === "1") {
+      return { useServerDefaultLocation: true };
+    }
+    return {};
+  }
+
+  function fetchHealthDefaultCity(callback) {
+    try {
+      var base = getApiChatUrl().replace(/\/api\/chat\/?$/, "");
+      fetch(base + "/api/health")
+        .then(function (r) {
+          return r.json();
+        })
+        .then(function (data) {
+          if (data && data.defaultCity && locationHintEl) {
+            locationHintEl.textContent =
+              "请选择省份、城市，或点「使用默认城市」（当前为「" +
+              data.defaultCity +
+              "」）。用于聊「天气与护肤」时附上当地湿度与气温参考。";
+          }
+          if (typeof callback === "function") callback();
+        })
+        .catch(function () {
+          if (typeof callback === "function") callback();
+        });
+    } catch (e) {
+      if (typeof callback === "function") callback();
+    }
+  }
+
+  loadChinaRegions()
+    .then(function () {
+      initProvinceOptions();
+      syncLocationSelectorsFromStorage();
+    })
+    .catch(function () {})
+    .then(function () {
+      return new Promise(function (resolve) {
+        fetchHealthDefaultCity(resolve);
+      });
+    })
+    .then(function () {
+      if (!hasLocationPreferenceSaved()) {
+        showLocationBar();
+        if (locationBarEl) {
+          locationBarEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+      }
+    });
+
+  if (headerLocationBtn) {
+    headerLocationBtn.addEventListener("click", function () {
+      loadChinaRegions()
+        .then(function () {
+          initProvinceOptions();
+          syncLocationSelectorsFromStorage();
+          showLocationBar();
+          if (locationBarEl) {
+            locationBarEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        })
+        .catch(function () {
+          showLocationBar();
+        });
+    });
+  }
+
+  if (manualCitySaveBtn && manualCitySelect) {
+    manualCitySaveBtn.addEventListener("click", function () {
+      var v = (manualCitySelect.value || "").trim();
+      if (!v) return;
+      var pv = (manualProvinceSelect && manualProvinceSelect.value) || "";
+      localStorage.setItem(LS_MANUAL_CITY, v);
+      if (pv) localStorage.setItem(LS_MANUAL_PROVINCE, pv);
+      localStorage.removeItem(LS_USE_DEFAULT_LOC);
+      hideLocationBar();
+    });
+  }
+
+  if (locationUseDefaultBtn) {
+    locationUseDefaultBtn.addEventListener("click", function () {
+      localStorage.removeItem(LS_MANUAL_CITY);
+      localStorage.removeItem(LS_MANUAL_PROVINCE);
+      localStorage.setItem(LS_USE_DEFAULT_LOC, "1");
+      hideLocationBar();
+    });
+  }
 
   function escapeHtml(text) {
     const div = document.createElement("div");
@@ -176,10 +442,15 @@ function getOfflineReply(userMessage) {
       response = await fetch(getApiChatUrl(), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: userText,
-          systemPrompt: SYSTEM_PROMPT.trim(),
-        }),
+        body: JSON.stringify(
+          Object.assign(
+            {
+              message: userText,
+              systemPrompt: SYSTEM_PROMPT.trim(),
+            },
+            getLocationPayload()
+          )
+        ),
       });
     } catch (netErr) {
       const m = netErr && netErr.message ? netErr.message : String(netErr);
