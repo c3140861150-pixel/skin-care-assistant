@@ -316,3 +316,34 @@ body {
     display: none;
   }
 }
+
+/* 消息容器 */
+.message {
+  margin-bottom: 15px;
+  padding: 10px 15px;
+  border-radius: 18px;
+  max-width: 80%;
+  word-wrap: break-word;
+}
+/* 用户消息靠右，绿色气泡 */
+.user-message {
+  background-color: #dcf8c5;
+  align-self: flex-end;
+  margin-left: auto;
+}
+/* 机器人消息靠左，灰色气泡 */
+.bot-message {
+  background-color: #e5e5ea;
+  align-self: flex-start;
+  margin-right: auto;
+}
+/* 加载动画 */
+.typing-indicator {
+  font-style: italic;
+  color: #888;
+}
+/* 确保聊天区域使用弹性布局 */
+#chat-messages {
+  display: flex;
+  flex-direction: column;
+}
